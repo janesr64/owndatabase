@@ -2,6 +2,10 @@
 
 import "bytes"
 
+// MergedSortedKV layers multiple SortedKV sources (memtable + SSTables) into
+// a single sorted view. On read it merges by advancing only the iterators
+// whose key is already covered by a newer (lower-index) source. This is the
+// classic LSM merge: multiple levels are reconciled on every read.
 type MergedSortedKV []SortedKV
 
 func (m MergedSortedKV) EstimatedSize() (total int) {
@@ -65,6 +69,10 @@ func (iter *MergedSortedKVIter) Next() error {
 	return nil
 }
 
+// levelsLowest returns the index of the iterator with the smallest key
+// among all valid iterators. This is the core of the merge: we pick the
+// smallest key across all sources, then advance only those sources that
+// are at or behind that key.
 func levelsLowest(levels []SortedKVIter) int {
 	win := -1
 	winKey := []byte(nil)
@@ -92,6 +100,8 @@ func (iter *MergedSortedKVIter) Prev() error {
 	return nil
 }
 
+// levelsHighest returns the index of the iterator with the largest key
+// among all valid iterators, used for reverse iteration.
 func levelsHighest(levels []SortedKVIter) int {
 	win := -1
 	winKey := []byte(nil)

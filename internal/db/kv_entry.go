@@ -7,6 +7,8 @@ import (
 	"io"
 )
 
+// EntryOp classifies a WAL entry as an insert, delete, or commit marker.
+// The commit marker is fsynced; entries before it are replayed on restart.
 type EntryOp uint8
 
 const (
@@ -15,6 +17,9 @@ const (
 	EntryCommit EntryOp = 2
 )
 
+// Entry is a single WAL record with CRC32 checksum. The checksum covers
+// everything except the checksum field itself, so truncated or corrupted
+// log entries are detected during replay and silently discarded.
 type Entry struct {
 	key []byte
 	val []byte

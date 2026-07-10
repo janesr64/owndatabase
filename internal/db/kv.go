@@ -85,6 +85,9 @@ func (tx *KVTX) Abort() { tx.target.abortTX(tx) }
 
 func (kv *KV) abortTX(tx *KVTX) { kv.untrackTXSync(tx) }
 
+// untrackTXSync removes the TX and prunes history keys that no concurrent TX
+// can still see. History is kept only as long as the oldest active snapshot;
+// once all snapshots have moved past a history entry it is safe to drop.
 func (kv *KV) untrackTXSync(tx *KVTX) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -106,6 +109,9 @@ func (tx *KVTX) Commit() error { return tx.target.applyTX(tx) }
 
 var ErrTXConflict = errors.New("TX is conflict with another TX")
 
+// applyTXSync is the serialised commit path: conflict check, WAL write, then
+// memtable merge. The commit mutex serialises commits so the WAL is append-
+// only and the memtable sees mutations in commit order.
 func (kv *KV) applyTXSync(tx *KVTX) error {
 	kv.commit.Lock()
 	defer kv.commit.Unlock()
@@ -141,6 +147,9 @@ func (kv *KV) applyTX(tx *KVTX) error {
 	return nil
 }
 
+// checkTXConflict implements snapshot-isolation conflict detection: if any
+// TX that committed after this TX's snapshot touched one of its keys, the
+// conflict is real (lost update) and the TX must be aborted.
 func (kv *KV) checkTXConflict(tx *KVTX) bool {
 	iter, err := tx.updates.Iter()
 	for ; err == nil && iter.Valid(); err = iter.Next() {
@@ -155,6 +164,9 @@ func (kv *KV) checkTXConflict(tx *KVTX) bool {
 	return false
 }
 
+// updateLog writes every mutation from the TX to the WAL, then commits
+// (fsyncs the commit marker). If the process crashes between writes, the
+// partial entries are detected via CRC32 and discarded on replay.
 func (kv *KV) updateLog(tx *KVTX) error {
 	defer kv.log.ResetTX()
 	iter, err := tx.updates.Iter()
@@ -172,6 +184,8 @@ func (kv *KV) updateLog(tx *KVTX) error {
 	return kv.log.Commit()
 }
 
+// updateMem merges the TX's updates into the shared memtable. TX updates
+// are layered on top so they take precedence until compaction flushes them.
 func (kv *KV) updateMem(tx *KVTX) {
 	merged := SortedArray{}
 	iter, err := MergedSortedKV{&tx.updates, &kv.mem}.Iter()
@@ -182,6 +196,8 @@ func (kv *KV) updateMem(tx *KVTX) {
 	kv.mem = merged
 }
 
+// updateHistory records the keys modified by this commit so concurrent TXes
+// that started before this commit can detect conflicts during their own commit.
 func (kv *KV) updateHistory(tx *KVTX) {
 	kv.snapshot++
 	if len(kv.ongoing) > 1 {
@@ -193,12 +209,17 @@ func (kv *KV) updateHistory(tx *KVTX) {
 	}
 }
 
+// NewTX creates a nested transaction whose updates are invisible to the
+// parent until the inner TX commits. Nesting lets the table layer batch
+// multiple operations into one atomic unit without exposing partial state.
 func (tx *KVTX) NewTX() *KVTX {
 	inner := &KVTX{target: tx}
 	inner.levels = slices.Concat(MergedSortedKV{&inner.updates}, tx.levels)
 	return inner
 }
 
+// applyTX merges a nested TX's updates into this (parent) TX. Each update
+// in the inner TX replaces or deletes the corresponding key in the parent.
 func (tx *KVTX) applyTX(inner *KVTX) error {
 	iter, err := inner.updates.Iter()
 	for ; err == nil && iter.Valid(); err = iter.Next() {
@@ -215,6 +236,9 @@ func (tx *KVTX) applyTX(inner *KVTX) error {
 
 func (tx *KVTX) abortTX(*KVTX) {}
 
+// Open initialises the KV store: creates the directory, sets defaults for
+// LogThreshold and GrowthFactor if not configured, opens metadata and WAL,
+// replays committed entries, and opens existing SSTables.
 func (kv *KV) Open() (err error) {
 	if kv.Options.LogThreshold <= 0 {
 		kv.Options.LogThreshold = 1000
@@ -257,6 +281,8 @@ func (kv *KV) startCompactThread() {
 	}()
 }
 
+// Close signals the compaction goroutine to stop, waits for it to finish,
+// then closes all owned resources (WAL, metadata, SSTables).
 func (kv *KV) Close() error {
 	close(kv.closing)
 	kv.threads.Wait()
@@ -374,6 +400,9 @@ const (
 	ModeUpdate UpdateMode = 2 // update existing
 )
 
+// SetEx writes a key with an update mode: ModeInsert rejects existing keys,
+// ModeUpdate rejects new keys, ModeUpsert accepts either. This lets the table
+// layer implement INSERT, UPDATE, and UPSERT semantics on top of the KV store.
 func (tx *KVTX) SetEx(key []byte, val []byte, mode UpdateMode) (updated bool, err error) {
 	oldVal, exist, err := tx.Get(key)
 	if err != nil {
@@ -440,6 +469,8 @@ func (kv *KV) Del(key []byte) (deleted bool, err error) {
 	return abortOrCommit(tx, deleted, err)
 }
 
+// Seek positions the iterator at the first key >= the given key, skipping
+// any entries that have been deleted (tombstoned) by a more recent write.
 func (tx *KVTX) Seek(key []byte) (SortedKVIter, error) {
 	iter, err := tx.levels.Seek(key)
 	if err != nil {
@@ -448,6 +479,9 @@ func (tx *KVTX) Seek(key []byte) (SortedKVIter, error) {
 	return filterDeleted(iter)
 }
 
+// filterDeleted wraps an iterator so deleted (tombstoned) entries are
+// invisible to callers. This keeps tombstone logic out of the table layer
+// and makes "get" and "seek" return only live entries.
 func filterDeleted(iter SortedKVIter) (SortedKVIter, error) {
 	for iter.Valid() && iter.Deleted() {
 		if err := iter.Next(); err != nil {
@@ -457,6 +491,8 @@ func filterDeleted(iter SortedKVIter) (SortedKVIter, error) {
 	return NoDeletedIter{iter}, nil
 }
 
+// NoDeletedIter wraps a SortedKVIter and skips tombstoned entries
+// transparently during Next/Prev traversal.
 type NoDeletedIter struct {
 	SortedKVIter
 }
@@ -477,6 +513,8 @@ func (iter NoDeletedIter) Prev() (err error) {
 	return err
 }
 
+// RangedKVIter wraps a SortedKVIter to produce keys only within [start, stop].
+// It supports reverse (descending) iteration by calling Prev instead of Next.
 type RangedKVIter struct {
 	iter SortedKVIter
 	stop []byte
@@ -530,6 +568,9 @@ func (tx *KVTX) Range(start, stop []byte, desc bool) (*RangedKVIter, error) {
 	return &RangedKVIter{iter: iter, stop: stop, desc: desc}, nil
 }
 
+// Compact flushes the memtable to an SSTable if it exceeds LogThreshold,
+// then merges adjacent SSTable pairs whose size ratio exceeds GrowthFactor.
+// This keeps the LSM tree balanced and reads fast (fewer levels to merge).
 func (kv *KV) Compact() error {
 	if kv.mem.Size() >= kv.Options.LogThreshold {
 		if err := kv.compactLog(); err != nil {
@@ -544,6 +585,9 @@ func (kv *KV) Compact() error {
 	return nil
 }
 
+// shouldMerge checks whether two adjacent SSTable levels should be merged.
+// The GrowthFactor controls how skewed the level sizes can get before a merge
+// triggers — a standard LSM size-tiered compaction policy.
 func (kv *KV) shouldMerge(idx int) bool {
 	cur, next := kv.main[idx].EstimatedSize(), kv.main[idx+1].EstimatedSize()
 	return float32(cur)*kv.Options.GrowthFactor >= float32(cur+next)
@@ -586,6 +630,8 @@ func (kv *KV) compactLog() error {
 	return kv.log.Truncate()
 }
 
+// compactSSTable merges two adjacent SSTable levels into one, removing
+// any entries that have been superseded or deleted at the lower level.
 func (kv *KV) compactSSTable(level int) error {
 	kv.version++
 	sstable := fmt.Sprintf("sstable_%d", kv.version)

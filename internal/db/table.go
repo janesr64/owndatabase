@@ -159,6 +159,10 @@ func (db *DB) Delete(schema *Schema, row Row) (deleted bool, err error) {
 	return abortOrCommit(tx, deleted, err)
 }
 
+// RowIterator wraps the KV iterator to decode keys/values back into Row
+// structs. When scanning a secondary index (indexNo > 0), each hit does a
+// point lookup on the primary index — this validates that the secondary
+// index entry is consistent with the primary row.
 type RowIterator struct {
 	tx      *DBTX
 	schema  *Schema
@@ -231,6 +235,9 @@ type RangeReq struct {
 	IndexNo  int
 }
 
+// suffixPositive returns true if the key prefix should encode a "positive"
+// suffix (no extra byte for OP_GE/OP_LE, or \xff for OP_GT/OP_LT). This
+// tweak translates inclusive/exclusive operators into key boundaries.
 func suffixPositive(op ExprOp) bool {
 	switch op {
 	case OP_LE, OP_GT:
@@ -311,6 +318,8 @@ func (db *DB) ExecStmt(stmt interface{}) (r SQLResult, err error) {
 	return r, nil
 }
 
+// execCreateTable validates the schema, creates indices (primary key first,
+// secondary indices with PK appended), and stores it under @schema_<name>.
 func (tx *DBTX) execCreateTable(stmt *StmtCreateTable) (err error) {
 	if _, err := tx.GetSchema(stmt.table); err == nil {
 		return errors.New("duplicate table name")
@@ -344,6 +353,8 @@ func (tx *DBTX) execCreateTable(stmt *StmtCreateTable) (err error) {
 	return nil
 }
 
+// GetSchema returns the schema for a table, caching it in the TX so
+// subsequent lookups don't hit the KV store again.
 func (tx *DBTX) GetSchema(table string) (Schema, error) {
 	schema, ok := tx.tables[table]
 	if !ok {
@@ -382,6 +393,8 @@ func addPKeyToIndex(index []int, pkey []int) []int {
 	return index
 }
 
+// lookupColumns converts column names to their ordinal positions in the
+// schema. Used during CREATE TABLE to build index column lists.
 func lookupColumns(cols []Column, names []string) (indices []int, err error) {
 	for _, name := range names {
 		idx := slices.IndexFunc(cols, func(col Column) bool {
@@ -395,6 +408,9 @@ func lookupColumns(cols []Column, names []string) (indices []int, err error) {
 	return
 }
 
+// extractPKey extracts the primary-key cells from a set of named equality
+// conditions (e.g. WHERE id=1). Returns the cells in the order defined by
+// the schema, not the order they appeared in the WHERE clause.
 func extractPKey(schema *Schema, pkey []NamedCell) (cells []Cell, ok bool) {
 	if len(schema.Indices[0]) != len(pkey) {
 		return nil, false
@@ -412,6 +428,9 @@ func extractPKey(schema *Schema, pkey []NamedCell) (cells []Cell, ok bool) {
 	return cells, true
 }
 
+// matchAllEq walks a WHERE condition tree and extracts all top-level
+// equality comparisons (col = val). Nested AND branches are flattened
+// recursively. Non-equality terms cause the match to fail.
 func matchAllEq(cond interface{}, out []NamedCell) ([]NamedCell, bool) {
 	binop, ok := cond.(*ExprBinOp)
 	if ok && binop.op == OP_AND {
@@ -570,6 +589,9 @@ func matchRangeByIndex(schema *Schema, indexNo int, cond interface{}) (*RangeReq
 	return nil, false
 }
 
+// matchRange tries every index to see if the WHERE condition can be
+// expressed as a key-range scan on that index. The first index that
+// matches wins — the planner does not try to pick the "best" index.
 func matchRange(schema *Schema, cond interface{}) (*RangeReq, bool) {
 	for indexNo := range schema.Indices {
 		if req, ok := matchRangeByIndex(schema, indexNo, cond); ok {
@@ -579,6 +601,9 @@ func matchRange(schema *Schema, cond interface{}) (*RangeReq, bool) {
 	return nil, false
 }
 
+// makeRange converts a WHERE condition into a range request. It first tries
+// an exact PK match (all equality comparisons on PK columns), then falls back
+// to scanning any matching index. If neither works, the query is rejected.
 func makeRange(schema *Schema, cond interface{}) (*RangeReq, error) {
 	if keys, ok := matchAllEq(cond, nil); ok {
 		if pkey, ok := extractPKey(schema, keys); ok {
@@ -604,6 +629,9 @@ func (tx *DBTX) execCond(schema *Schema, cond interface{}) (*RowIterator, error)
 	return tx.Range(schema, req)
 }
 
+// execSelect evaluates a SELECT statement: resolves the table schema,
+// creates a row iterator from the WHERE condition, then evaluates the
+// output expressions for each matching row.
 func (tx *DBTX) execSelect(stmt *StmtSelect) (output []Row, err error) {
 	schema, err := tx.GetSchema(stmt.table)
 	if err != nil {

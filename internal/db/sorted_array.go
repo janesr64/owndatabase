@@ -5,6 +5,11 @@ import (
 	"slices"
 )
 
+// SortedArray is an in-memory sorted array that acts as the write buffer
+// (memtable) in the LSM store. It uses binary search for lookups (O(log n))
+// and amortized O(1) append for inserts via Push. The array is cleared after
+// compaction flushes it to an SSTable. Sized for the active transaction
+// window, not for millions of rows — at that point compaction keeps it small.
 type SortedArray struct {
 	keys    [][]byte
 	vals    [][]byte

@@ -1,5 +1,12 @@
 ﻿package db
 
+// Log is a write-ahead log that records every mutation before it is applied
+// to the memtable. On restart the log is replayed to rebuild in-memory state.
+// The commit marker (EntryCommit) is fsynced so a crash after Commit is
+// guaranteed to have all prior entries durable. Uncommitted entries (written
+// but not committed) are discarded on replay — ResetTX undoes them by
+// rewinding the write offset.
+
 import (
 	"io"
 	"os"
@@ -75,6 +82,8 @@ func (log *Log) Truncate() error {
 	return log.fp.Truncate(0)
 }
 
+// OffsetReader wraps io.ReaderAt with a cursor so it satisfies io.Reader.
+// This lets Entry.Decode read sequentially without knowing its position.
 type OffsetReader struct {
 	inner  io.ReaderAt
 	offset int64
