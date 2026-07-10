@@ -1,0 +1,15 @@
+# Binaries
+*.exe
+*.test
+
+# IDE
+.idea/
+
+# Test data (created during tests/demo)
+test_db/
+.test_meta0
+.test_meta1
+.test_sorted_file
+
+# Temp demo directory
+owndatabase_demo/
