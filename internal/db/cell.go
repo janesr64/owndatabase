@@ -1,5 +1,10 @@
 ﻿package db
 
+// Cell encoding uses a byte-level format that preserves lexicographic sort
+// order of the encoded values so the KV store can iterate keys in natural order.
+// I64: flip the sign bit so negatives sort before positives.
+// Str: escape \x00 → \x01\x01 so embedded nulls don't break prefix scans.
+
 import (
 	"encoding/binary"
 	"errors"

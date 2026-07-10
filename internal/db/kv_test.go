@@ -10,7 +10,7 @@ import (
 )
 
 func TestKVBasic(t *testing.T) {
-	kv := KV{Options: KVOptions{Dirpath: "test_db", LogShreshold: 1}}
+	kv := KV{Options: KVOptions{Dirpath: "test_db", LogThreshold: 1}}
 	defer os.RemoveAll(kv.Options.Dirpath)
 
 	os.RemoveAll(kv.Options.Dirpath)
@@ -88,7 +88,7 @@ func TestKVReopen(t *testing.T) {
 
 	for mode := 0; mode < 3; mode++ {
 		os.RemoveAll(path)
-		kv := KV{Options: KVOptions{Dirpath: path, LogShreshold: 1}}
+		kv := KV{Options: KVOptions{Dirpath: path, LogThreshold: 1}}
 		err := kv.Open()
 		require.Nil(t, err)
 

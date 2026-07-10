@@ -1,5 +1,8 @@
 ﻿package db
 
+// SQL parser uses recursive descent because the grammar is small enough that
+// a hand-written parser is less code than pulling in a parser generator, and
+// the error messages are easier to control.
 
 import (
 	"errors"
@@ -32,7 +35,7 @@ type ExprAssign struct {
 	expr   interface{} // ExprUnOp | ExprBinOp | string | *Cell
 }
 
-type StmtCreatTable struct {
+type StmtCreateTable struct {
 	table   string
 	cols    []Column
 	pkey    []string
@@ -217,9 +220,7 @@ func (p *Parser) parseSelect(out *StmtSelect) (err error) {
 }
 
 func (p *Parser) parseWhere() (expr interface{}, err error) {
-	if !p.tryKeyword("WHERE") {
-		return nil, errors.New("expect keyword")
-	}
+	p.tryKeyword("WHERE")
 	if expr, err = p.parseExpr(); err != nil {
 		return nil, err
 	}
@@ -255,7 +256,7 @@ func (p *Parser) parseNameItem(out *[]string) error {
 	return nil
 }
 
-func (p *Parser) parseCreateTableItem(out *StmtCreatTable) error {
+func (p *Parser) parseCreateTableItem(out *StmtCreateTable) error {
 	if p.tryKeyword("PRIMARY", "KEY") {
 		return p.parseCommaList(func() error { return p.parseNameItem(&out.pkey) })
 	} else if p.tryKeyword("INDEX") {
@@ -288,7 +289,7 @@ func (p *Parser) parseCreateTableItem(out *StmtCreatTable) error {
 	return nil
 }
 
-func (p *Parser) parseCreateTable(out *StmtCreatTable) error {
+func (p *Parser) parseCreateTable(out *StmtCreateTable) error {
 	var ok bool
 	if out.table, ok = p.tryName(); !ok {
 		return errors.New("expect table name")
@@ -351,7 +352,6 @@ func (p *Parser) parseUpdate(out *StmtUpdate) (err error) {
 	if len(out.value) == 0 {
 		return errors.New("expect assignment list")
 	}
-	p.pos -= len("WHERE")
 	out.cond, err = p.parseWhere()
 	return err
 }
@@ -371,7 +371,7 @@ func (p *Parser) parseStmt() (out interface{}, err error) {
 		err = p.parseSelect(stmt)
 		out = stmt
 	} else if p.tryKeyword("CREATE", "TABLE") {
-		stmt := &StmtCreatTable{}
+		stmt := &StmtCreateTable{}
 		err = p.parseCreateTable(stmt)
 		out = stmt
 	} else if p.tryKeyword("INSERT", "INTO") {

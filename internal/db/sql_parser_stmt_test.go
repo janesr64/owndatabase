@@ -39,7 +39,7 @@ func TestParseStmt(t *testing.T) {
 	testParseStmt(t, s, stmt)
 
 	s = "create table t (a string, b int64, primary key (b));"
-	stmt = &StmtCreatTable{
+	stmt = &StmtCreateTable{
 		table: "t",
 		cols:  []Column{{"a", TypeStr}, {"b", TypeI64}},
 		pkey:  []string{"b"},

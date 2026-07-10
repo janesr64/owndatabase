@@ -1,5 +1,11 @@
 ﻿package db
 
+// The KV store follows an LSM-inspired design: writes go to a write-ahead log
+// and an in-memory sorted array (memtable). When the memtable reaches a
+// threshold it is compacted into a read-only SSTable file. Reads merge the
+// memtable and all SSTables, which keeps the write path sequential and the
+// read path correct without in-place updates.
+
 import (
 	"bytes"
 	"errors"
@@ -15,7 +21,7 @@ import (
 type KVOptions struct {
 	Dirpath string
 	// LSM-Tree
-	LogShreshold int
+	LogThreshold int
 	GrowthFactor float32
 	AutoCompact  bool
 }
@@ -57,6 +63,9 @@ type KVTX struct {
 	levels  MergedSortedKV
 }
 
+// NewTX returns a read-write transaction that sees a consistent snapshot of
+// the store as of the call. Snapshot isolation means readers never block
+// writers — a TX sees its own writes but not writes from concurrent TXes.
 func (kv *KV) NewTX() *KVTX {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -207,8 +216,8 @@ func (tx *KVTX) applyTX(inner *KVTX) error {
 func (tx *KVTX) abortTX(*KVTX) {}
 
 func (kv *KV) Open() (err error) {
-	if kv.Options.LogShreshold <= 0 {
-		kv.Options.LogShreshold = 1000
+	if kv.Options.LogThreshold <= 0 {
+		kv.Options.LogThreshold = 1000
 	}
 	if kv.Options.GrowthFactor < 2.0 {
 		kv.Options.GrowthFactor = 2.0
@@ -224,8 +233,11 @@ func (kv *KV) Open() (err error) {
 	return nil
 }
 
+// startCompactThread runs a background goroutine that triggers compaction
+// whenever a write completes. The channel receive acts as a simple notifier:
+// we compact after every write batch instead of checking size on every read.
 func (kv *KV) startCompactThread() {
-	kv.updated = make(chan struct{}, kv.Options.LogShreshold)
+	kv.updated = make(chan struct{}, kv.Options.LogThreshold)
 	kv.threads.Add(1)
 	go func() {
 		defer kv.threads.Add(-1)
@@ -276,6 +288,10 @@ func (kv *KV) openMeta() error {
 	return nil
 }
 
+// openLog replays the write-ahead log up to the last commit marker. Entries
+// after that marker are from an incomplete (aborted) transaction and are
+// discarded. This is the core of crash recovery: the WAL is the source of
+// truth, and the memtable is rebuilt from it on every open.
 func (kv *KV) openLog() error {
 	kv.log.FileName = path.Join(kv.Options.Dirpath, "kv_log")
 	if err := kv.log.Open(); err != nil {
@@ -515,7 +531,7 @@ func (tx *KVTX) Range(start, stop []byte, desc bool) (*RangedKVIter, error) {
 }
 
 func (kv *KV) Compact() error {
-	if kv.mem.Size() >= kv.Options.LogShreshold {
+	if kv.mem.Size() >= kv.Options.LogThreshold {
 		if err := kv.compactLog(); err != nil {
 			return err
 		}
@@ -533,6 +549,9 @@ func (kv *KV) shouldMerge(idx int) bool {
 	return float32(cur)*kv.Options.GrowthFactor >= float32(cur+next)
 }
 
+// compactLog flushes the memtable to a new SSTable and truncates the WAL.
+// After this the log holds only the entries that are not yet in any SSTable,
+// and reads must merge fewer in-memory entries with on-disk files.
 func (kv *KV) compactLog() error {
 	kv.version++
 	sstable := fmt.Sprintf("sstable_%d", kv.version)

@@ -364,7 +364,7 @@ func demoCompact() {
 	kv := db.KV{}
 	kv.Options.Dirpath = filepath.Join(dir, "compact")
 	kv.Options.AutoCompact = true
-	kv.Options.LogShreshold = 64 // low threshold to trigger compaction
+	kv.Options.LogThreshold = 64 // low threshold to trigger compaction
 	must(kv.Open())
 
 	for i := 0; i < 100; i++ {

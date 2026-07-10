@@ -17,10 +17,13 @@ type Log struct {
 
 func (log *Log) Open() (err error) {
 	log.fp, err = createFileSync(log.FileName)
+	if err != nil {
+		return err
+	}
 	log.reader = OffsetReader{log.fp, 0}
 	log.writer.offset = 0
 	log.writer.committed = 0
-	return err
+	return nil
 }
 
 func (log *Log) Close() error {

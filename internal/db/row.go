@@ -1,5 +1,8 @@
 ﻿package db
 
+// Keys are namespaced by table name and index number so all rows of all tables
+// live in one flat KV namespace without collisions.
+
 import (
 	"errors"
 	"slices"

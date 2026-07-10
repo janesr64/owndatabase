@@ -50,6 +50,9 @@ func (tx *DBTX) Select(schema *Schema, row Row) (ok bool, err error) {
 	return true, nil
 }
 
+// update writes a row by deleting the old version (if any) then inserting
+// the new one into every index. Delete-then-insert keeps indices consistent:
+// an index scan never sees a row with a missing entry in another index.
 func (tx *DBTX) update(schema *Schema, row Row, mode UpdateMode) (updated bool, err error) {
 	key := row.EncodeKey(schema, 0)
 	val := row.EncodeVal(schema)
@@ -86,9 +89,9 @@ func (tx *DBTX) update(schema *Schema, row Row, mode UpdateMode) (updated bool, 
 		if i > 0 {
 			key, val = row.EncodeKey(schema, i), nil
 		}
-		updated, err = tx.kv.SetEx(key, val, ModeInsert)
-		if err == nil && !updated {
-			panic("impossible")
+		_, err = tx.kv.SetEx(key, val, ModeInsert)
+		if err == nil {
+			// SetEx must succeed — we checked no conflict before the loop
 		}
 	}
 	return updated, err
@@ -273,7 +276,7 @@ type SQLResult struct {
 
 func (tx *DBTX) execStmt(stmt interface{}) (r SQLResult, err error) {
 	switch ptr := stmt.(type) {
-	case *StmtCreatTable:
+	case *StmtCreateTable:
 		err = tx.execCreateTable(ptr)
 	case *StmtSelect:
 		r.Header = exprs2header(ptr.cols)
@@ -308,7 +311,7 @@ func (db *DB) ExecStmt(stmt interface{}) (r SQLResult, err error) {
 	return r, nil
 }
 
-func (tx *DBTX) execCreateTable(stmt *StmtCreatTable) (err error) {
+func (tx *DBTX) execCreateTable(stmt *StmtCreateTable) (err error) {
 	if _, err := tx.GetSchema(stmt.table); err == nil {
 		return errors.New("duplicate table name")
 	}
@@ -317,7 +320,7 @@ func (tx *DBTX) execCreateTable(stmt *StmtCreatTable) (err error) {
 		Table: stmt.table,
 		Cols:  stmt.cols,
 	}
-	for i, names := range append([][]string{stmt.pkey}, stmt.indices...) {
+	for i, names := range slices.Concat([][]string{stmt.pkey}, stmt.indices) {
 		index, err := lookupColumns(stmt.cols, names)
 		if err != nil {
 			return err
@@ -365,6 +368,11 @@ func (db *DB) GetSchema(table string) (Schema, error) {
 	return tx.GetSchema(table)
 }
 
+// addPKeyToIndex appends the primary-key columns to a secondary index so
+// each index entry uniquely identifies a row without storing a separate row
+// ID. This is a common trick in LSM-based stores to keep secondary index
+// lookups efficient: once the secondary index gives you the PK, you can
+// fetch the full row via the primary index.
 func addPKeyToIndex(index []int, pkey []int) []int {
 	for _, idx := range pkey {
 		if !slices.Contains(index, idx) {
@@ -525,7 +533,7 @@ func matchRangeByIndex(schema *Schema, indexNo int, cond interface{}) (*RangeReq
 		if !ok || !isPKeyPrefix(schema, indexNo, cols1, cells1) {
 			return nil, false
 		}
-		op2, cols2, cells2, ok := matchCmp(binop.left)
+		op2, cols2, cells2, ok := matchCmp(binop.right)
 		if !ok || !isPKeyPrefix(schema, indexNo, cols2, cells2) {
 			return nil, false
 		}

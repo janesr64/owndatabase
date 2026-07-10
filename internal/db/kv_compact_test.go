@@ -13,7 +13,7 @@ import (
 func TestKVAutoCompact(t *testing.T) {
 	kv := KV{}
 	kv.Options.Dirpath = "test_db"
-	kv.Options.LogShreshold = 1
+	kv.Options.LogThreshold = 1
 	kv.Options.AutoCompact = true
 	defer os.RemoveAll(kv.Options.Dirpath)
 

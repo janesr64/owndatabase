@@ -1,5 +1,8 @@
 ﻿package db
 
+// SSTable files are immutable once written — no locking needed for reads, and
+// merging two SSTables is a simple merge-join over their sorted entries.
+
 import (
 	"bytes"
 	"encoding/binary"

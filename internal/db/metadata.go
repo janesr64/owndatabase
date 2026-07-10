@@ -9,6 +9,10 @@ import (
 	"slices"
 )
 
+// KVMetaStore uses two file slots so that a crash during Set never leaves
+// both slots in an inconsistent state: Set writes the inactive slot first,
+// then flips the active one. A subsequent Open picks the slot with the
+// higher version. This avoids needing a second write-ahead log for metadata.
 type KVMetaStore struct {
 	slots [2]KVMetaItem
 	MultiClosers

@@ -1,5 +1,10 @@
 ﻿package db
 
+// Expression evaluation is a straightforward recursive walk over the AST. No
+// query planner, no type inference at parse time — evaluation checks operator
+// and CellType at runtime. This is enough for the small set of expressions the
+// parser produces, and keeps the evaluator in one file.
+
 import (
 	"bytes"
 	"cmp"
@@ -49,12 +54,13 @@ func evalExpr(schema *Schema, row Row, expr interface{}) (*Cell, error) {
 			return nil, errors.New("binary op type mismatch")
 		}
 
-		out := &Cell{Type: left.Type}
+			out := &Cell{Type: left.Type}
 		switch e.op {
 		// comparison
 		case OP_EQ, OP_NE, OP_LE, OP_GE, OP_LT, OP_GT:
+			out.Type = TypeI64
 			r := 0
-			switch out.Type {
+			switch left.Type {
 			case TypeI64:
 				r = cmp.Compare(left.I64, right.I64)
 			case TypeStr:
